@@ -1,0 +1,28 @@
+# Self-hosted n8n for LendLoop automations.
+#   cp .env.example .env   (fill in the values)
+#   docker compose up -d   -> http://localhost:5678
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      - GENERIC_TIMEZONE=${GENERIC_TIMEZONE:-UTC}
+      - TZ=${GENERIC_TIMEZONE:-UTC}
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY}
+      # Public URL n8n prints for webhooks (your tunnel URL in dev).
+      - WEBHOOK_URL=${N8N_WEBHOOK_BASE_URL:-http://localhost:5678/}
+      # The Code nodes use Node's crypto module for HMAC signing.
+      - NODE_FUNCTION_ALLOW_BUILTIN=crypto
+      # Code nodes read the two values below via $env.
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+      - LENDLOOP_WEBHOOK_SECRET=${LENDLOOP_WEBHOOK_SECRET}
+      - CONVEX_SITE_URL=${CONVEX_SITE_URL}
+      - N8N_RUNNERS_ENABLED=true
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n/workflows:/workflows:ro
+
+volumes:
+  n8n_data:
