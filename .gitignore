@@ -1,0 +1,8 @@
+node_modules
+.next
+.env
+.env.local
+.env*.local
+n8n_data
+*.log
+*.tsbuildinfo
