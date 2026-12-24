@@ -1,0 +1,48 @@
+{
+  "id": "LendLoopErrorWf1",
+  "name": "LendLoop - Error handler",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "nodes": [
+    {
+      "id": "00000000-0000-4000-8000-000000000016",
+      "name": "On workflow error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000017",
+      "name": "Format alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// n8n Code node: \"Format alert\" (Run Once for All Items).\n// Runs whenever a LendLoop workflow fails, so failures are never silent.\nconst e = $input.first().json;\nconst alert = {\n  workflow: e.workflow && e.workflow.name,\n  failedNode: e.execution && e.execution.lastNodeExecuted,\n  message: e.execution && e.execution.error && e.execution.error.message,\n  executionUrl: e.execution && e.execution.url,\n  at: new Date().toISOString(),\n};\nconsole.error('[LendLoop automation failure]', JSON.stringify(alert));\n// Replace with a Slack / Email node to page a human.\nreturn [{ json: alert }];\n"
+      }
+    }
+  ],
+  "connections": {
+    "On workflow error": {
+      "main": [
+        [
+          {
+            "node": "Format alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

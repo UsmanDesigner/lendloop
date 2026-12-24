@@ -1,0 +1,202 @@
+{
+  "id": "LendLoopLoanWf01",
+  "name": "LendLoop - Loan request notification",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LendLoopErrorWf1",
+    "saveManualExecutions": true
+  },
+  "nodes": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "Loan event webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "6f2c3d4e-lendloop-loan-events",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-loan-events",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "name": "Verify signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// n8n Code node: \"Verify signature\" (Run Once for All Items).\n// Checks the HMAC that Convex put on the request, rejects replays and\n// duplicates, and passes on only the fields the message needs.\nconst crypto = require('crypto');\n\nconst secret = $env.LENDLOOP_WEBHOOK_SECRET;\nconst item = $input.first().json;\nconst headers = item.headers || {};\nconst timestamp = headers['x-lendloop-timestamp'];\nconst signature = headers['x-lendloop-signature'];\nconst payloadString = item.body && item.body.payload;\n\nconst fail = (reason) => [{ json: { valid: false, reason } }];\n\nif (!secret) return fail('LENDLOOP_WEBHOOK_SECRET is not set in n8n');\nif (!timestamp || !signature || typeof payloadString !== 'string') return fail('missing signature or payload');\nif (Math.abs(Date.now() / 1000 - Number(timestamp)) > 300) return fail('timestamp outside the 5 minute window');\n\nconst expected = 'sha256=' + crypto.createHmac('sha256', secret).update(`${timestamp}.${payloadString}`).digest('hex');\nconst a = Buffer.from(expected);\nconst b = Buffer.from(String(signature));\nif (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return fail('signature mismatch');\n\nlet p;\ntry {\n  p = JSON.parse(payloadString);\n} catch (e) {\n  return fail('payload is not valid JSON');\n}\nif (!p.eventId || !p.event || !p.recipient || !p.recipient.email) return fail('payload is missing fields');\n\n// Convex retries when it doesn't get a 2xx back. If the first call did go\n// through, the same eventId arrives again: answer OK but don't notify twice.\nconst store = $getWorkflowStaticData('global');\nstore.seen = store.seen || {};\nconst duplicate = Boolean(store.seen[p.eventId]);\nif (!duplicate) {\n  store.seen[p.eventId] = Date.now();\n  // Keep the list small: forget ids older than 7 days.\n  const cutoff = Date.now() - 7 * 24 * 3600 * 1000;\n  for (const [id, at] of Object.entries(store.seen)) if (at < cutoff) delete store.seen[id];\n}\n\nreturn [{\n  json: {\n    valid: true,\n    duplicate,\n    eventId: p.eventId,\n    event: p.event,\n    toolName: p.toolName,\n    startDate: p.startDate,\n    endDate: p.endDate,\n    to: p.recipient.email,\n    firstName: p.recipient.firstName,\n  },\n}];\n"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "name": "Signature valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "00000000-0000-4000-8000-000000000004",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000005",
+      "name": "Build message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        -100
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// n8n Code node: \"Build message\" (Run Once for Each Item).\nconst d = $json;\nconst range = `${d.startDate} to ${d.endDate}`;\nconst texts = {\n  requested: `Someone asked to borrow your ${d.toolName} for ${range}. Open LendLoop to approve or decline.`,\n  approved: `Good news: your request for the ${d.toolName} (${range}) was approved.`,\n  declined: `Your request for the ${d.toolName} (${range}) was declined.`,\n  returned: `The ${d.toolName} was marked as returned. Thanks for borrowing responsibly!`,\n  cancelled: `A request for your ${d.toolName} (${range}) was cancelled by the borrower.`,\n};\nreturn {\n  json: {\n    eventId: d.eventId,\n    duplicate: d.duplicate,\n    to: d.to,\n    subject: `LendLoop: ${d.toolName} ${d.event}`,\n    text: `Hi ${d.firstName},\\n\\n${texts[d.event] || `Update on the ${d.toolName}.`}\\n\\nLendLoop`,\n  },\n};\n"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000006",
+      "name": "Send notification (mock)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        -100
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// n8n Code node: \"Send notification (mock)\" (Run Once for Each Item).\n// Logs the message instead of sending it. To send real email, replace this\n// node with a \"Send Email\" node (SMTP credential) using to/subject/text.\nif ($json.duplicate) {\n  return { json: { eventId: $json.eventId, delivered: false, skipped: 'duplicate event' } };\n}\nconsole.log(`[LendLoop mock notification] to=${$json.to} subject=\"${$json.subject}\"\\n${$json.text}`);\nreturn { json: { eventId: $json.eventId, delivered: true, channel: 'mock-log' } };\n"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000007",
+      "name": "Respond 200",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        -100
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, eventId: $json.eventId, delivered: $json.delivered }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000008",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        120
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: \"unauthorized\" }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Loan event webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify signature": {
+      "main": [
+        [
+          {
+            "node": "Signature valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature valid?": {
+      "main": [
+        [
+          {
+            "node": "Build message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build message": {
+      "main": [
+        [
+          {
+            "node": "Send notification (mock)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send notification (mock)": {
+      "main": [
+        [
+          {
+            "node": "Respond 200",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
